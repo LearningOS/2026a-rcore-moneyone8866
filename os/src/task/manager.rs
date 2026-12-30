@@ -23,7 +23,17 @@ impl TaskManager {
     }
     /// Take a process out of the ready queue
     pub fn fetch(&mut self) -> Option<Arc<TaskControlBlock>> {
-        self.ready_queue.pop_front()
+        let (idx, _) = self
+            .ready_queue
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, t)| t.inner_exclusive_access().pass)?;
+        let task = self.ready_queue.remove(idx)?;
+        {
+            let mut inner = task.inner_exclusive_access();
+            inner.pass += (1u128 << 64) / inner.priority as u128;
+        }
+        Some(task)
     }
 }
 

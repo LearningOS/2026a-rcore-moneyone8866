@@ -76,28 +76,49 @@ pub fn sys_close(fd: usize) -> isize {
 }
 
 /// YOUR JOB: Implement fstat.
-pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_fstat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+pub fn sys_fstat(fd: usize, st: *mut Stat) -> isize {
+    let owner = current_task().unwrap();
+    let inner = owner.inner_exclusive_access();
+    let Some(stat) = inner
+        .fd_table
+        .get(fd)
+        .and_then(Option::as_ref)
+        .and_then(|f| f.stat())
+    else {
+        return -1;
+    };
+    let mut dest = alloc::vec::Vec::new();
+    for i in 0..core::mem::size_of::<Stat>() {
+        let Some(ptr) = (st as usize)
+            .checked_add(i)
+            .and_then(|addr| inner.memory_set.user_byte(addr, true))
+        else {
+            return -1;
+        };
+        dest.push(ptr);
+    }
+    for (i, ptr) in dest.into_iter().enumerate() {
+        unsafe {
+            ptr.write((&stat as *const Stat as *const u8).add(i).read());
+        }
+    }
+    0
 }
 
 /// YOUR JOB: Implement linkat.
-pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_linkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+pub fn sys_linkat(old: *const u8, new: *const u8) -> isize {
+    let token = current_user_token();
+    crate::fs::ROOT_INODE
+        .link(&translated_str(token, old), &translated_str(token, new))
+        .map_or(-1, |_| 0)
 }
 
 /// YOUR JOB: Implement unlinkat.
-pub fn sys_unlinkat(_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_unlinkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+pub fn sys_unlinkat(name: *const u8) -> isize {
+    let name = translated_str(current_user_token(), name);
+    // Keep the inode alive until the directory update completes.
+    let Some(_file) = open_file(&name, OpenFlags::RDONLY) else {
+        return -1;
+    };
+    crate::fs::ROOT_INODE.unlink(&name).map_or(-1, |_| 0)
 }

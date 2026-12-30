@@ -90,10 +90,16 @@ impl BlockCacheManager {
 
     pub fn get_block_cache(
         &mut self,
+        fresh: bool,
         block_id: usize,
         block_device: Arc<dyn BlockDevice>,
     ) -> Arc<Mutex<BlockCache>> {
         if let Some(pair) = self.queue.iter().find(|pair| pair.0 == block_id) {
+            if fresh {
+                let mut block = pair.1.lock();
+                block.cache.fill(0);
+                block.modified = true;
+            }
             Arc::clone(&pair.1)
         } else {
             // substitute
@@ -111,10 +117,16 @@ impl BlockCacheManager {
                 }
             }
             // load block into mem and push back
-            let block_cache = Arc::new(Mutex::new(BlockCache::new(
-                block_id,
-                Arc::clone(&block_device),
-            )));
+            let block_cache = Arc::new(Mutex::new(if fresh {
+                BlockCache {
+                    block_id,
+                    block_device,
+                    cache: [0; BLOCK_SZ],
+                    modified: true,
+                }
+            } else {
+                BlockCache::new(block_id, block_device)
+            }));
             self.queue.push_back((block_id, Arc::clone(&block_cache)));
             block_cache
         }
@@ -133,7 +145,7 @@ pub fn get_block_cache(
 ) -> Arc<Mutex<BlockCache>> {
     BLOCK_CACHE_MANAGER
         .lock()
-        .get_block_cache(block_id, block_device)
+        .get_block_cache(false, block_id, block_device)
 }
 /// Sync all block cache to block device
 pub fn block_cache_sync_all() {
@@ -141,4 +153,9 @@ pub fn block_cache_sync_all() {
     for (_, cache) in manager.queue.iter() {
         cache.lock().sync();
     }
+}
+
+/// Initialize before publication. Never read data from a previous owner.
+pub(crate) fn zero_new_block(id: usize, dev: Arc<dyn BlockDevice>) {
+    BLOCK_CACHE_MANAGER.lock().get_block_cache(true, id, dev);
 }

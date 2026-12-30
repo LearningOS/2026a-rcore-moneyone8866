@@ -52,7 +52,7 @@ impl Inode {
                 disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device,),
                 DIRENT_SZ,
             );
-            if dirent.name() == name {
+            if !name.is_empty() && dirent.name() == name {
                 return Some(dirent.inode_id() as u32);
             }
         }
@@ -150,7 +150,9 @@ impl Inode {
                     disk_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device,),
                     DIRENT_SZ,
                 );
-                v.push(String::from(dirent.name()));
+                if !dirent.name().is_empty() {
+                    v.push(String::from(dirent.name()));
+                }
             }
             v
         })
@@ -181,6 +183,83 @@ impl Inode {
                 fs.dealloc_data(data_block);
             }
         });
+        block_cache_sync_all();
+    }
+}
+
+impl Inode {
+    /// Translate the disk position back to the inode bitmap index.
+    pub fn number(&self) -> u32 {
+        let base = self.fs.lock().get_disk_inode_pos(0).0 as usize;
+        (((self.block_id - base) * crate::BLOCK_SZ + self.block_offset)
+            / core::mem::size_of::<DiskInode>()) as u32
+    }
+    fn entries(&self, dir: &DiskInode) -> Vec<DirEntry> {
+        (0..dir.size as usize / DIRENT_SZ)
+            .map(|i| {
+                let mut e = DirEntry::empty();
+                dir.read_at(i * DIRENT_SZ, e.as_bytes_mut(), &self.block_device);
+                e
+            })
+            .collect()
+    }
+    /// Count names in the root.
+    pub fn links(&self, id: u32) -> u32 {
+        let _guard = self.fs.lock();
+        self.read_disk_inode(|dir| {
+            self.entries(dir)
+                .iter()
+                .filter(|e| e.inode_id() == id && !e.name().is_empty())
+                .count() as u32
+        })
+    }
+    /// Add a name sharing the original inode.
+    pub fn link(&self, old: &str, new: &str) -> Option<()> {
+        if old.is_empty() || new.is_empty() || new.len() > 27 || new.contains('/') {
+            return None;
+        }
+        let mut fs = self.fs.lock();
+        self.modify_disk_inode(|dir| {
+            let id = self.find_inode_id(old, dir)?;
+            if self.find_inode_id(new, dir).is_some() {
+                return None;
+            }
+            let off = self
+                .entries(dir)
+                .iter()
+                .position(|e| e.name().is_empty())
+                .map_or(dir.size as usize, |i| i * DIRENT_SZ);
+            self.increase_size((off + DIRENT_SZ) as u32, dir, &mut fs);
+            dir.write_at(off, DirEntry::new(new, id).as_bytes(), &self.block_device);
+            Some(())
+        })?;
+        block_cache_sync_all();
+        Some(())
+    }
+    /// Remove only the requested name.
+    pub fn unlink(&self, name: &str) -> Option<()> {
+        if name.is_empty() {
+            return None;
+        }
+        let _guard = self.fs.lock();
+        self.modify_disk_inode(|dir| {
+            let i = self.entries(dir).iter().position(|e| e.name() == name)?;
+            dir.write_at(
+                i * DIRENT_SZ,
+                DirEntry::empty().as_bytes(),
+                &self.block_device,
+            );
+            Some(())
+        })?;
+        block_cache_sync_all();
+        Some(())
+    }
+    /// Reclaim data and inode once neither names nor handles remain.
+    pub fn reclaim(&self) {
+        let id = self.number();
+        self.clear();
+        let fs = self.fs.lock();
+        fs.inode_bitmap.dealloc(&self.block_device, id as usize);
         block_cache_sync_all();
     }
 }
