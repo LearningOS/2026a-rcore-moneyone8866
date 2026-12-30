@@ -24,6 +24,7 @@ impl OSInode {
     /// create a new inode in memory
     pub fn new(readable: bool, writable: bool, inode: Arc<Inode>) -> Self {
         trace!("kernel: OSInode::new");
+        *OPEN.exclusive_access().entry(inode.number()).or_insert(0) += 1;
         Self {
             readable,
             writable,
@@ -121,6 +122,16 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
 }
 
 impl File for OSInode {
+    fn stat(&self) -> Option<super::Stat> {
+        let id = self.inner.exclusive_access().inode.number();
+        Some(super::Stat {
+            dev: 0,
+            ino: id as u64,
+            mode: super::StatMode::FILE,
+            nlink: ROOT_INODE.links(id),
+            pad: [0; 7],
+        })
+    }
     /// file readable?
     fn readable(&self) -> bool {
         self.readable
@@ -156,5 +167,28 @@ impl File for OSInode {
             total_write_size += write_size;
         }
         total_write_size
+    }
+}
+
+lazy_static! {
+    static ref OPEN: UPSafeCell<alloc::collections::BTreeMap<u32, usize>> =
+        unsafe { UPSafeCell::new(alloc::collections::BTreeMap::new()) };
+}
+impl Drop for OSInode {
+    fn drop(&mut self) {
+        let inner = self.inner.exclusive_access();
+        let id = inner.inode.number();
+        let mut open = OPEN.exclusive_access();
+        if let Some(count) = open.get_mut(&id) {
+            *count -= 1;
+            if *count != 0 {
+                return;
+            }
+        }
+        open.remove(&id);
+        drop(open);
+        if ROOT_INODE.links(id) == 0 {
+            inner.inode.reclaim();
+        }
     }
 }

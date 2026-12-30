@@ -25,6 +25,7 @@ pub struct ProcessControlBlock {
 
 /// Inner of Process Control Block
 pub struct ProcessControlBlockInner {
+    pub(crate) detector: super::detection::Detector,
     /// is zombie?
     pub is_zombie: bool,
     /// memory set(address space)
@@ -119,6 +120,7 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    detector: Default::default(),
                 })
             },
         });
@@ -245,6 +247,7 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    detector: Default::default(),
                 })
             },
         });

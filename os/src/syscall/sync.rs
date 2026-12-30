@@ -41,7 +41,7 @@ pub fn sys_mutex_create(blocking: bool) -> isize {
         Some(Arc::new(MutexBlocking::new()))
     };
     let mut process_inner = process.inner_exclusive_access();
-    if let Some(id) = process_inner
+    let result = if let Some(id) = process_inner
         .mutex_list
         .iter()
         .enumerate()
@@ -53,7 +53,9 @@ pub fn sys_mutex_create(blocking: bool) -> isize {
     } else {
         process_inner.mutex_list.push(mutex);
         process_inner.mutex_list.len() as isize - 1
-    }
+    };
+    process_inner.detector.register((true, result as usize), 1);
+    result
 }
 /// mutex lock syscall
 pub fn sys_mutex_lock(mutex_id: usize) -> isize {
@@ -73,7 +75,20 @@ pub fn sys_mutex_lock(mutex_id: usize) -> isize {
     let mutex = Arc::clone(process_inner.mutex_list[mutex_id].as_ref().unwrap());
     drop(process_inner);
     drop(process);
+    let tid = super::thread::sys_gettid() as usize;
+    let key = (true, mutex_id);
+    if !current_process()
+        .inner_exclusive_access()
+        .detector
+        .request(tid, key)
+    {
+        return -0xdead;
+    }
     mutex.lock();
+    current_process()
+        .inner_exclusive_access()
+        .detector
+        .acquired(tid, key);
     0
 }
 /// mutex unlock syscall
@@ -94,6 +109,12 @@ pub fn sys_mutex_unlock(mutex_id: usize) -> isize {
     let mutex = Arc::clone(process_inner.mutex_list[mutex_id].as_ref().unwrap());
     drop(process_inner);
     drop(process);
+    let tid = super::thread::sys_gettid() as usize;
+    let key = (true, mutex_id);
+    current_process()
+        .inner_exclusive_access()
+        .detector
+        .release(tid, key);
     mutex.unlock();
     0
 }
@@ -127,6 +148,7 @@ pub fn sys_semaphore_create(res_count: usize) -> isize {
             .push(Some(Arc::new(Semaphore::new(res_count))));
         process_inner.semaphore_list.len() - 1
     };
+    process_inner.detector.register((false, id), res_count);
     id as isize
 }
 /// semaphore up syscall
@@ -146,6 +168,12 @@ pub fn sys_semaphore_up(sem_id: usize) -> isize {
     let process_inner = process.inner_exclusive_access();
     let sem = Arc::clone(process_inner.semaphore_list[sem_id].as_ref().unwrap());
     drop(process_inner);
+    let tid = super::thread::sys_gettid() as usize;
+    let key = (false, sem_id);
+    current_process()
+        .inner_exclusive_access()
+        .detector
+        .release(tid, key);
     sem.up();
     0
 }
@@ -166,7 +194,20 @@ pub fn sys_semaphore_down(sem_id: usize) -> isize {
     let process_inner = process.inner_exclusive_access();
     let sem = Arc::clone(process_inner.semaphore_list[sem_id].as_ref().unwrap());
     drop(process_inner);
+    let tid = super::thread::sys_gettid() as usize;
+    let key = (false, sem_id);
+    if !current_process()
+        .inner_exclusive_access()
+        .detector
+        .request(tid, key)
+    {
+        return -0xdead;
+    }
     sem.down();
+    current_process()
+        .inner_exclusive_access()
+        .detector
+        .acquired(tid, key);
     0
 }
 /// condvar create syscall
@@ -245,7 +286,10 @@ pub fn sys_condvar_wait(condvar_id: usize, mutex_id: usize) -> isize {
 /// enable deadlock detection syscall
 ///
 /// YOUR JOB: Implement deadlock detection, but might not all in this syscall
-pub fn sys_enable_deadlock_detect(_enabled: usize) -> isize {
-    trace!("kernel: sys_enable_deadlock_detect NOT IMPLEMENTED");
-    -1
+pub fn sys_enable_deadlock_detect(enabled: usize) -> isize {
+    if enabled > 1 {
+        return -1;
+    }
+    current_process().inner_exclusive_access().detector.enabled = enabled == 1;
+    0
 }
