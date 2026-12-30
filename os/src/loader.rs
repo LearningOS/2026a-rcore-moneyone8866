@@ -101,3 +101,10 @@ pub fn init_app_cx(app_id: usize) -> usize {
         USER_STACK[app_id].get_sp(),
     ))
 }
+
+/// Restrict trace to the caller's image and stack.
+pub fn owns_byte(i: usize, addr: usize) -> bool {
+    let base = get_base_i(i);
+    let sp = USER_STACK[i].get_sp();
+    (base..base + APP_SIZE_LIMIT).contains(&addr) || (sp - USER_STACK_SIZE..sp).contains(&addr)
+}

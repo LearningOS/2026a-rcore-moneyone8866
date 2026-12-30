@@ -169,3 +169,8 @@ pub fn exit_current_and_run_next() {
     mark_current_exited();
     run_next_task();
 }
+
+/// Index of the running application.
+pub fn current_id() -> usize {
+    TASK_MANAGER.inner.exclusive_access().current_task
+}

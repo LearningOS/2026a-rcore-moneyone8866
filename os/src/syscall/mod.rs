@@ -24,11 +24,21 @@ const SYSCALL_TRACE: usize = 410;
 mod fs;
 mod process;
 
+use crate::{config::MAX_APP_NUM, sync::UPSafeCell, task::current_id};
 use fs::*;
 use process::*;
-
-/// handle syscall exception with `syscall_id` and other arguments
+lazy_static::lazy_static! {static ref CALLS: UPSafeCell<[[u32;512];MAX_APP_NUM]> = unsafe{UPSafeCell::new([[0;512];MAX_APP_NUM])};}
+fn count(id: usize) -> isize {
+    CALLS.exclusive_access()[current_id()]
+        .get(id)
+        .copied()
+        .unwrap_or(0) as isize
+}
+/// Dispatch a system call after accounting for the call itself.
 pub fn syscall(syscall_id: usize, args: [usize; 3]) -> isize {
+    if let Some(c) = CALLS.exclusive_access()[current_id()].get_mut(syscall_id) {
+        *c = c.saturating_add(1);
+    }
     match syscall_id {
         SYSCALL_WRITE => sys_write(args[0], args[1] as *const u8, args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),

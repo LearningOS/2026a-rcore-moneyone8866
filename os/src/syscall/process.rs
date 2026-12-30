@@ -38,8 +38,30 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     0
 }
 
-// TODO: implement the syscall
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
-    trace!("kernel: sys_trace");
-    -1
+/// Access a byte owned by this task or query a syscall counter.
+pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
+    if trace_request < 2 && !crate::loader::owns_byte(crate::task::current_id(), id) {
+        return -1;
+    }
+    match trace_request {
+        0 => {
+            let ptr = id as *const u8;
+            if ptr.is_null() {
+                return -1;
+            }
+            unsafe { *ptr as isize }
+        }
+        1 => {
+            let ptr = id as *mut u8;
+            if ptr.is_null() {
+                return -1;
+            }
+            unsafe {
+                *ptr = data as u8;
+            }
+            0
+        }
+        2 => super::count(id),
+        _ => -1,
+    }
 }
