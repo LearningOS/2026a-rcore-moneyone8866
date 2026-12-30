@@ -410,3 +410,66 @@ pub fn remap_test() {
         .executable(),);
     println!("remap_test passed!");
 }
+
+impl MemorySet {
+    /// Translate a single user byte and check the requested permission.
+    pub fn user_byte(&self, addr: usize, write: bool) -> Option<*mut u8> {
+        if addr >= 1 << 38 {
+            return None;
+        }
+        let va = VirtAddr::from(addr);
+        let pte = self.translate(va.floor())?;
+        let access = if write { PTEFlags::W } else { PTEFlags::R };
+        if !pte.flags().contains(PTEFlags::V | PTEFlags::U | access) {
+            return None;
+        }
+        Some(&mut pte.ppn().get_bytes_array()[va.page_offset()])
+    }
+
+    /// Preflight the full range before changing any mappings. One area per
+    /// page allows independent releases and preserves fork's area metadata.
+    pub fn user_map(&mut self, start: usize, len: usize, prot: Option<usize>) -> isize {
+        use crate::config::PAGE_SIZE;
+        if start % PAGE_SIZE != 0 || start >= 1 << 38 || len > (1 << 38) - start {
+            return -1;
+        }
+        if matches!(prot, Some(0) | Some(8..)) {
+            return -1;
+        }
+        let end = start + len;
+        let pages = || (start..end).step_by(PAGE_SIZE);
+        if prot.is_some()
+            && (len > crate::config::MEMORY_END - 0x80000000
+                || pages().any(|addr| {
+                    self.translate(VirtAddr::from(addr).floor())
+                        .map_or(false, |e| e.is_valid())
+                }))
+        {
+            return -1;
+        }
+        if let Some(bits) = prot {
+            let perm = MapPermission::U | MapPermission::from_bits((bits << 1) as u8).unwrap();
+            for addr in pages() {
+                self.insert_framed_area(addr.into(), (addr + PAGE_SIZE).into(), perm);
+            }
+        } else {
+            let mut indices = alloc::vec::Vec::new();
+            for addr in pages() {
+                let vpn = VirtAddr::from(addr).floor();
+                let Some(i) = self.areas.iter().position(|area| {
+                    area.vpn_range.get_start() == vpn
+                        && area.vpn_range.get_end() == VirtAddr::from(addr + PAGE_SIZE).floor()
+                        && area.map_perm.contains(MapPermission::U)
+                }) else {
+                    return -1;
+                };
+                indices.push(i);
+            }
+            indices.sort_unstable();
+            for i in indices.into_iter().rev() {
+                self.areas.remove(i).unmap(&mut self.page_table);
+            }
+        }
+        0
+    }
+}
